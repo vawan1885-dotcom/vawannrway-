@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ku-Arab" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>سیباقا ترۆمبێلان</title>
+<style>
+html,body{margin:0;height:100%;background:#14532d;color:#fff;font-family:sans-serif;overflow:hidden;touch-action:none;user-select:none}
+canvas{display:block;margin:auto;height:calc(100% - 110px);max-width:100%;object-fit:contain}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;background:#000b;text-align:center;padding:1rem}
+button{font:bold 1.4rem sans-serif;padding:.8rem 2.5rem;border:0;border-radius:8px;background:#facc15;color:#111}
+#pad{position:fixed;bottom:0;left:0;right:0;height:110px;padding-bottom:env(safe-area-inset-bottom,0px);display:flex;direction:ltr;justify-content:space-between;align-items:center;max-width:420px;margin:auto}
+#pad button{width:42%;height:80px;margin:0 4%;font-size:2.4rem;touch-action:none}
+#name{font-size:1.2rem;padding:.6rem;border-radius:8px;border:0;text-align:center;width:min(16rem,80%);user-select:text}
+#board{margin:0;padding:0 1.5rem 0 0;max-height:30vh;overflow:auto;touch-action:pan-y;text-align:right;min-width:14rem}
+#menu{overflow:auto;justify-content:safe center;touch-action:pan-y}
+#menu>*{flex-shrink:0}
+#note,#board,#giftbox,#note~strong{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c" width="360" height="640"></canvas>
+<div id="pad"><button id="left" aria-label="چەپ">◀</button><button id="right" aria-label="ڕاست">▶</button></div>
+<div id="menu">
+<h1>ڤاوان</h1>
+<p id="welcome" style="font-size:clamp(1.8rem,8vw,2.6rem);line-height:1.5;margin:0;color:#facc15"><strong>تو ب خێرهاتی بو یاریا ڤاوانی، ئەز هیڤیدارم تو خوشیێ ژێ ببینی</strong></p>
+<p id="msg">دوگمەیێن ◀ و ▶ بگرە دا ترۆمبێل بلڤیت.</p>
+<input id="name" maxlength="20" placeholder="ناڤێ خۆ بنڤیسە" aria-label="ناڤێ تە">
+<button id="go">دەست پێ بکە</button>
+<div id="wallet"></div>
+<div style="border:2px solid #facc15;border-radius:8px;padding:.6rem 1rem"><strong>سەیارە</strong><div>BMW — 1000 پارە</div><button id="buy" style="font-size:1rem;margin-top:.4rem"></button></div>
+<div id="giftbox" hidden style="border:2px solid #facc15;border-radius:8px;padding:.6rem 1rem"><strong>🎁 دیاری</strong><br>
+<select id="who" aria-label="یاریزان" style="font-size:1rem;margin:.4rem;max-width:12rem"></select>
+<input id="amount" type="number" min="1" value="100" aria-label="پارە" style="font-size:1rem;width:6rem"><br>
+<button id="send" style="font-size:1rem">فرێکە</button><div id="sent"></div></div>
+
+<div id="note">چاڤەڕێ بە…</div>
+<ol id="board"></ol>
+</div>
+<script>
+const c=document.getElementById("c"),x=c.getContext("2d"),menu=document.getElementById("menu");
+const lanes=[90,180,270];
+let lane,px,cars,score,speed,road,timer,run=false,last,best=0;
+try{best=+localStorage.getItem("best")||0}catch(_){}
+const nameBox=document.getElementById("name"),note=document.getElementById("note"),board=document.getElementById("board");
+try{nameBox.value=localStorage.getItem("name")||""}catch(_){}
+let mine=null,queue=Promise.resolve();
+function save(sc){
+  const n=nameBox.value.trim();
+  queue=queue.then(async()=>{
+    if(!mine)return;
+    const s=await mine.get(),old=s.exists?s.data().score||0:0;
+    await mine.set({name:n,score:Math.max(old,sc)});
+  }).catch(()=>{note.textContent="خالێن تە نەهاتنە تۆمارکرن."});
+}
+(async()=>{
+  const db=await claude.use("db"),user=await claude.use("user");
+  if(!db||!user){note.textContent="لیستە ل ڤێرە کار ناکەت.";return}
+  const id=await user.id();
+  if(id)mine=db.doc("scores/"+id);
+  const boss=await user.isOwner();
+  const who=document.getElementById("who"),amount=document.getElementById("amount"),send=document.getElementById("send"),sent=document.getElementById("sent");
+  document.getElementById("giftbox").hidden=!boss;
+  send.onclick=async()=>{
+    const to=who.value,n=Math.floor(+amount.value);
+    if(!to){sent.textContent="هێشتا چ یاریزان نینن.";return}
+    if(!(n>0)||n>coins){sent.textContent="ژمارەیەکا دروست بنڤیسە.";return}
+    send.disabled=true;
+    try{const g=db.doc("gifts/"+to),o=await g.get();await g.set({total:(o.exists?+o.data().total||0:0)+n});coins-=n;keep();shop();sent.textContent="دیاری هاتە فرێکرن ✓"}
+    catch(_){sent.textContent="دیاری نەهاتە فرێکرن."}
+    send.disabled=false;
+  };
+  if(boss){
+    try{if(!localStorage.getItem("granted")){coins+=100000;localStorage.setItem("granted","1");keep();shop()}}catch(_){}
+  }else if(id){
+    db.doc("gifts/"+id).onSnapshot(s=>{
+      if(!s.exists)return;
+      const total=+s.data().total||0;
+      try{
+        const got=+localStorage.getItem("got")||0;
+        if(total>got){localStorage.setItem("got",total);coins+=total-got;keep();shop();note.textContent="دیاری گەهشتە تە: "+(total-got)+" پارە"}
+      }catch(_){}
+    });
+  }
+  db.collection("scores").orderBy("score","desc").limit(20).onSnapshot(q=>{
+    board.textContent="";const sel=who.value;who.textContent="";
+    q.docs.forEach(d=>{const v=d.data(),li=document.createElement("li");li.textContent=v.name+" — "+v.score;if(boss&&d.id!==id){const o=document.createElement("option");o.value=d.id;o.textContent=v.name;who.appendChild(o)}
+    board.appendChild(li)});
+    if([...who.options].some(o=>o.value===sel))who.value=sel;
+    note.textContent=q.docs.length?"":"هێشتا کەسێ یاری نەکریە.";
+  },()=>{note.textContent="لیستە نەهاتە خواندن."});
+})().catch(()=>{note.textContent="لیستە نەهاتە خواندن."});
+let coins=0,owned=false;
+try{coins=+localStorage.getItem("coins")||0;owned=localStorage.getItem("bmw")==="1"}catch(_){}
+const buyBtn=document.getElementById("buy");
+function shop(){
+  document.getElementById("wallet").textContent="پارێن تە: "+coins;
+  buyBtn.textContent=owned?"تە کڕی ✓":"بکڕە";
+  buyBtn.disabled=owned||coins<1000;buyBtn.style.opacity=buyBtn.disabled?.5:1;
+}
+function keep(){try{localStorage.setItem("coins",coins);localStorage.setItem("bmw",owned?"1":"0")}catch(_){}}
+buyBtn.onclick=()=>{if(owned||coins<1000)return;coins-=1000;owned=true;keep();shop();draw()};
+shop();
+function start(){
+  if(!nameBox.value.trim()){nameBox.focus();document.getElementById("msg").textContent="پێشیێ ناڤێ خۆ بنڤیسە.";return}
+  try{localStorage.setItem("name",nameBox.value.trim())}catch(_){}
+  nameBox.blur();save(0);lane=1;px=180;cars=[];score=0;speed=260;road=0;timer=0;run=true;menu.style.display="none";last=performance.now();requestAnimationFrame(loop)}
+function move(d){if(run)lane=Math.max(0,Math.min(2,lane+d))}
+function car(cx,y,col){x.fillStyle="#111";for(const dx of[-28,18])for(const dy of[8,58])x.fillRect(cx+dx,y+dy,10,20);x.fillStyle=col;x.fillRect(cx-22,y,44,86);x.fillStyle="#bae6fd";x.fillRect(cx-16,y+20,32,18)}
+function draw(){
+  x.fillStyle="#166534";x.fillRect(0,0,360,640);
+  x.fillStyle="#374151";x.fillRect(45,0,270,640);
+  x.fillStyle="#fff";for(let y=road-80;y<640;y+=80){x.fillRect(133,y,4,40);x.fillRect(223,y,4,40)}
+  cars.forEach(o=>car(lanes[o.l],o.y,o.col));
+  car(px,520,owned?"#1d4ed8":"#facc15");
+  if(owned){x.fillStyle="#fff";x.fillRect(px-7,520,4,86);x.fillRect(px+3,520,4,86)}
+  x.fillStyle="#fff";x.font="bold 22px sans-serif";x.direction="rtl";x.textAlign="right";
+  x.fillText("خال: "+Math.floor(score),350,30);x.fillText("باشترین: "+best,350,58);
+}
+function loop(t){
+  const dt=Math.max(0,Math.min(.04,(t-last)/1000));last=t;
+  speed+=dt*8;score+=dt*10;road=(road+speed*dt)%80;timer-=dt;
+  if(timer<=0){cars.push({l:Math.floor(Math.random()*3),y:-100,col:["#ef4444","#3b82f6","#a855f7"][Math.floor(Math.random()*3)]});timer=Math.max(.55,300/speed)}
+  px+=(lanes[lane]-px)*Math.min(1,dt*14);
+  cars.forEach(o=>o.y+=speed*dt);cars=cars.filter(o=>o.y<660);
+  draw();
+  if(cars.some(o=>Math.abs(lanes[o.l]-px)<42&&o.y+80>520&&o.y<600))return over();
+  requestAnimationFrame(loop);
+}
+function over(){
+  run=false;document.getElementById("welcome").hidden=true;best=Math.max(best,Math.floor(score));
+  try{localStorage.setItem("best",best)}catch(_){}
+  save(Math.floor(score));
+  document.getElementById("msg").textContent="تە لێک دا! خالێن تە: "+Math.floor(score);
+  document.getElementById("go").textContent="دیسا تاقی بکە";
+  const won=Math.floor(score/100)*10;coins+=won;keep();shop();
+  document.getElementById("msg").textContent+=" — پارە: +"+won;
+  menu.style.display="flex";
+}
+document.getElementById("go").onclick=start;
+document.getElementById("left").addEventListener("pointerdown",()=>move(-1));
+document.getElementById("right").addEventListener("pointerdown",()=>move(1));
+addEventListener("keydown",e=>{if(e.key==="ArrowLeft")move(-1);if(e.key==="ArrowRight")move(1)});
+draw0();
+function draw0(){lane=1;px=180;cars=[];score=0;road=0;draw()}
+</script>
+</body>
+</html>
